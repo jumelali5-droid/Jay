@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Sniper</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px -apple-system,sans-serif;max-width:480px;margin:0 auto;padding:16px;overflow-wrap:anywhere}
+input,button{font:inherit;padding:12px;margin:4px 0;width:100%;box-sizing:border-box;border-radius:10px;border:1px solid #8886}
+#log{font-size:13px;white-space:pre-wrap}
+</style></head><body>
+<h2>Auto Sniper</h2>
+<h3 id="mode"></h3>
+<button id="paperBtn">Paper bot</button>
+<button id="realBtn">Real money bot</button>
+<p id="note">Version 4</p>
+<p id="stats"></p>
+<p><b>Real money, trades without asking.</b> Only send this wallet what you can afford to lose. Keep this page open and the screen on.</p>
+<p>Bot wallet: <b id="addr"></b><br>Balance: <span id="bal">?</span> SOL</p>
+<button id="backup">Show backup private key</button>
+<p id="key" style="user-select:all;-webkit-user-select:all"></p>
+<label>Solana RPC URL (free Helius or similar)<input id="rpc" autocapitalize="off" autocorrect="off"></label>
+<label>SOL per buy (max 0.05)<input id="amt" type="number" value="0.01"></label>
+<label>Max buys this session<input id="maxbuys" type="number" value="5"></label>
+<label>Take profit %<input id="tp" type="number" value="25"></label>
+<label>Stop loss %<input id="sl" type="number" value="12"></label>
+<label><input type="checkbox" id="usePump" checked style="width:auto"> Snipe new launches</label><br>
+<label><input type="checkbox" id="useCopy" checked style="width:auto"> Copy KOL wallets</label>
+<button id="start">Start sniping</button>
+<button id="stop">Stop buying (keeps selling)</button>
+<button id="dump">Sell everything now</button>
+<label>Your main wallet address<input id="dest" autocapitalize="off" autocorrect="off"></label>
+<p>Your wallet balance: <b id="mybal">enter your address above</b></p>
+<button id="withdraw">Withdraw SOL to it</button>
+<p id="pos"></p><div id="log"></div>
+<script src="https://cdn.jsdelivr.net/npm/@solana/web3.js@1.95.3/lib/index.iife.min.js"></script>
+<script>
+const S=solanaWeb3, $=id=>document.getElementById(id);
+const log=(...a)=>$("log").textContent=(new Date().toLocaleTimeString()+" "+a.join(" ")+"\n"+$("log").textContent).slice(0,4000);
+
+// Burner wallet, saved in this browser only
+let saved=localStorage.getItem("bot");
+const kp=saved?S.Keypair.fromSecretKey(Uint8Array.from(JSON.parse(saved))):S.Keypair.generate();
+if(!saved)localStorage.setItem("bot",JSON.stringify([...kp.secretKey]));
+$("addr").textContent=kp.publicKey.toString();
+const PAPER=localStorage.getItem("mode")!=="real";
+const KEY=PAPER?"paper_positions":"positions";
+let positions=JSON.parse(localStorage.getItem(KEY)||"{}");
+const save=()=>localStorage.setItem(KEY,JSON.stringify(positions));
+let stats=JSON.parse(localStorage.getItem("paper_stats")||'{"n":0,"wins":0,"pnl":0}');
+function showStats(){
+  $("stats").textContent=PAPER?`Paper: ${stats.n} closed, ${stats.wins} wins, ${stats.pnl>=0?"+":""}${stats.pnl.toFixed(4)} SOL (after estimated costs)`:"";
+}
+$("mode").textContent=PAPER?"PAPER MODE: no real money":"REAL MONEY MODE";
+const chosen=$(PAPER?"paperBtn":"realBtn");
+chosen.textContent="✓ "+chosen.textContent+" (selected)";
+chosen.style.background="#178a4c";chosen.style.color="#fff";
+let armed=0;
+const note=t=>$("note").textContent=t;
+function pick(mode){
+  if((mode==="paper")===PAPER)return note("That mode is already selected.");
+  if(!PAPER&&Object.keys(positions).length)return note("Sell your open real positions first.");
+  if(mode==="real"&&Date.now()-armed>8000){
+    armed=Date.now();
+    return note("Real mode spends real SOL without asking. Tap Real money bot again to confirm.");
+  }
+  try{localStorage.setItem("mode",mode)}catch(e){return note("Safari won't save the setting: "+e.message)}
+  location.reload();
+}
+$("paperBtn").onclick=()=>pick("paper");
+$("realBtn").onclick=()=>pick("real");
+showStats();
+$("rpc").value=localStorage.getItem("rpc")||"";
+$("dest").value=localStorage.getItem("dest")||"";
+$("dest").onchange=()=>{localStorage.setItem("dest",$("dest").value.trim());$("mybal").textContent="loading…"};
+
+function base58(bytes){
+  const A="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let n=BigInt("0x"+[...bytes].map(b=>b.toString(16).padStart(2,"0")).join("")),out="";
+  while(n>0n){out=A[Number(n%58n)]+out;n/=58n}
+  for(const b of bytes){if(b)break;out="1"+out}
+  return out;
+}
+$("backup").onclick=()=>{$("key").textContent=$("key").textContent?"":base58(kp.secretKey)};
+
+let conn=null,buying=false,buys=0,pending=0,ws=null;
+const busy=new Set(), creators=new Set(), bought=new Set(Object.keys(positions));
+let subs=[];
+const WALLETS={"CyaE1VxvBrahnPWkqm5VsdCvyS2QmNht2UFrKJHga54o":"cented","Bi4rd5FH5bYEN8scZ7wevxNZyNmKHdaBcvewdPFxYdLt":"theo","4vw54BmAogeRV3vPKWyFet5yf8DTLcREzdSzx4rw9Ud9":"decu","2fg5QD1eD7rzNNCsvnhmXFm5hqNgwTTG8p7kQ6f3rx6f":"cupsey","CkPFGv2Wv1vwdWjtXioEgb8jhZQfs3eVZez3QCetu7xD":"lynk","CxgPWvH2GoEDENELne2XKAR2z2Fr4shG2uaeyqZceGve":"narc","8nqtxpFpuXwfXG4pBLsDkkuMMPK9FjSkBMCn542HiM3v":"dov7","G3CaEuingKVjqsoHf7SpSQuLvRAJA69dikaQYxBqvwEr":"halo","Av3xWHJ5EsoLZag6pr7LKbrGgLRTaykXomDD5kBhL9YQ":"heyitsyolo","FRbUNvGxYNC1eFngpn7AD3f14aKKTJVC6zSMtvj2dyCS":"henn","GxifJqkZv6CvgLVpcv5Z8tkqcCyVSWfUyvr2zCCjpEmV":"gk","F8WtsrLzexRkjv11b1sgA3Qj7E889RGYa1jFLGoPwKTB":"kz","4JyenL2p8eQZAQuRS8QAASy7TzEcqAeKGha6bhiJXudh":"boomer","2JptG7VJTuohCNrEE2iVT43UtjTNqRTVMsgNs8xeotbC":"hako","GvTXquDAJbfrFrEGTPRPUj3WM5Bzub5yeTFzkLVHpjfD":"brunowsky","GNrmKZCxYyNiSUsjduwwPJzhed3LATjciiKVuSGrsHEC":"giann","CUHBzSPSaNS3tArEtM3maSV6pNdJhHJFYZpurPPK9P7H":"samsrep","B3wagQZiZU2hKa5pUCj6rrdhWsX3Q6WfTTnki9PjwzMh":"xander","5YRgrP3mjGzrzirYYN5HAQH19cTYREYwGxW6XRJQUzij":"slingoor","zhYnXqK3MNSmwS3yxSvPmY5kUa1n2WUaCJgYUDrAHkL":"zhynx","67Nwfi9hgwqhxGoovT2JGLU67uxfomLwQAWncjXXzU6U":"silver","DuQabFqdC9eeBULVa7TTdZYxe8vK8ct5DZr4Xcf7docy":"orangie","6DQAGJT7VZPVBsuG4kn3AvpyHCEi7B2RFFvMZdbqQqqP":"yours","CRVidEDtEUTYZisCxBZkpELzhQc9eauMLR3FWg74tReL":"frank","9jyqFiLnruggwNn4EQwBNFXwpbLM9hrA4hV59ytyAVVz":"nach","DNfuF1L62WWyW3pNakVkyGGFzVVhj4Yr52jSmdTyeBHm":"gake","GfXQesPe3Zuwg8JhAt6Cg8euJDTVx751enp9EQQmhzPH":"spuno","DfMxre4cKmvogbLrPigxmibVTTQDuzjdXojWzjCXXhzj":"euris","7Dt5oUpxHWuKH8bCTXDLz2j3JyxA7jEmtzqCG6pnh96X":"leens","7SDs3PjT2mswKQ7Zo4FTucn9gJdtuW4jaacPA65BseHS":"insentos","AbcX4XBm7DJ3i9p29i6sU8WLmiW4FWY5tiwB9D6UBbcE":"EQ","dVs7zZksjFuq73xbtUC62brFXYYuxCuPSG4wZeGiHck":"solshotta","pndujwi7BeaRRenYHSShyNQXAdBNEzKDR5jgzbheJFT":"blob","73LnJ7G9ffBDjEBGgJDdgvLUhD5APLonKrNiHsKDCw5B":"waddles","CkxVhktjqYuhsVfNQzqEZkwQ2gMU1wEFPM3FSSVXGjM9":"banks","G5nxEXuFMfV74DSnsrSatqCW32F34XUnBeq3PfDS7w5E":"profit","4Bq5yvgoiZDsukGERb7aM52jDmbVPCpoihbztscZ5PeM":"shockedjs","ECCKBDWX3MkEcf3bULbLBb9FvrEQLsmPMFTKFpvjzqgP":"kenzo","636N7frU8bUwYfyUAtvMQQsXhTFRuSWjxnEZihr5axGV":"staqi"};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+
+function connect(){
+  const url=$("rpc").value.trim();
+  if(!url.startsWith("https://")){log("Enter your RPC URL first");return false}
+  localStorage.setItem("rpc",url);
+  conn=new S.Connection(url,"confirmed");
+  return true;
+}
+async function curve(addr){
+  const a=await conn.getAccountInfo(new S.PublicKey(addr),"processed");
+  if(!a||a.data.length<49)return null;
+  const d=new DataView(a.data.buffer,a.data.byteOffset);
+  const tok=Number(d.getBigUint64(8,true)),sol=Number(d.getBigUint64(16,true));
+  return{price:sol/tok,sol:sol/1e9,done:!!a.data[48]};
+}
+async function trade(action,mint,amount){
+  if(PAPER)return "(paper)";
+  const r=await fetch("https://pumpportal.fun/api/trade-local",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({publicKey:kp.publicKey.toString(),action,mint,amount,
+      denominatedInSol:action==="buy"?"true":"false",slippage:15,priorityFee:0.0005,pool:"auto"})});
+  if(!r.ok)throw new Error("PumpPortal "+r.status);
+  const tx=S.VersionedTransaction.deserialize(new Uint8Array(await r.arrayBuffer()));
+  tx.sign([kp]);
+  return conn.sendRawTransaction(tx.serialize(),{maxRetries:3});
+}
+async function held(mint){
+  const r=await conn.getParsedTokenAccountsByOwner(kp.publicKey,{mint:new S.PublicKey(mint)});
+  return r.value.reduce((n,a)=>n+Number(a.account.data.parsed.info.tokenAmount.amount),0);
+}
+
+async function snipe(t,amount){
+  try{
+    await sleep(5000);
+    const c=await curve(t.bondingCurveKey);
+    if(!buying||bought.has(t.mint)||!c||c.done||c.sol-t.vSolInBondingCurve<0.1)return;
+    if(buys>=Number($("maxbuys").value))return;
+    buys++;bought.add(t.mint);
+    // saved before sending, so a lost reply can't leave tokens unwatched
+    positions[t.mint]={size:amount,name:t.name,curve:t.bondingCurveKey,entry:c.price,ref:c.price,opened:Date.now(),moved:Date.now()};
+    save();
+    log("BUY",t.name,await trade("buy",t.mint,amount));
+  }catch(e){log("Buy problem",t.name,e.message)}
+  finally{pending--}
+}
+
+async function check(mint,force){
+  const p=positions[mint];
+  if(!p||busy.has(mint))return;
+  busy.add(mint);
+  try{
+    const c=await curve(p.curve), now=Date.now();
+    if(c&&Math.abs(c.price/p.ref-1)>=0.01){p.ref=c.price;p.moved=now}
+    const move=c?c.price/p.entry-1:0;
+    p.move=move;
+    const exit=force||p.exit||(c&&c.done)||move>=$("tp").value/100||move<=-$("sl").value/100||now-p.moved>120000;
+    if(exit&&PAPER){
+      // estimated fees 1.75% and slippage 2% each way, plus network fees
+      const size=p.size||0.01;
+      const pnl=size*(1+move)*(0.98/1.02)*0.9825*0.9825-size-0.001;
+      stats.n++;stats.pnl+=pnl;if(pnl>0)stats.wins++;
+      localStorage.setItem("paper_stats",JSON.stringify(stats));
+      delete positions[mint];save();showStats();
+      log("PAPER SELL",p.name,(move*100).toFixed(1)+"%, net",pnl.toFixed(4),"SOL");
+    }else if(exit){
+      if(await held(mint)>0){
+        log("SELL",p.name,(move*100).toFixed(1)+"%",await trade("sell",mint,"100%"));
+        await sleep(15000);   // position is dropped only once the tokens are gone
+      }else if(now-p.opened>120000){delete positions[mint];log("Closed",p.name)}
+      save();
+    }
+  }catch(e){log("Check/sell problem",p.name,e.message)}
+  finally{busy.delete(mint)}
+}
+
+async function onWallet(wallet,signature){
+  let tx=null;
+  for(let i=0;i<4&&!tx;i++){
+    tx=await conn.getParsedTransaction(signature,{commitment:"confirmed",maxSupportedTransactionVersion:0});
+    if(!tx)await sleep(1000);
+  }
+  if(!tx||tx.meta.err)return;
+  const i=tx.transaction.message.accountKeys.findIndex(k=>k.pubkey.toString()===wallet);
+  if(i<0)return;
+  const spent=(tx.meta.preBalances[i]-tx.meta.postBalances[i])/1e9, change={};
+  for(const [sign,list] of [[-1,tx.meta.preTokenBalances],[1,tx.meta.postTokenBalances]])
+    for(const b of list||[])
+      if(b.owner===wallet)change[b.mint]=(change[b.mint]||0)+sign*Number(b.uiTokenAmount.uiAmountString);
+  for(const [mint,delta] of Object.entries(change)){
+    const mine=positions[mint];
+    if(delta<0&&mine&&mine.wallet===wallet){mine.exit=true;save();check(mint);continue}
+    if(!(delta>0&&spent>0.02)||!buying||bought.has(mint))continue;
+    if(Date.now()/1000-tx.blockTime>20)continue;   // too late to copy
+    const [pda]=S.PublicKey.findProgramAddressSync(
+      [new TextEncoder().encode("bonding-curve"),new S.PublicKey(mint).toBytes()],
+      new S.PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"));
+    const c=await curve(pda.toString());
+    if(!c||c.done||!c.price)continue;              // pump.fun curve tokens only
+    if(bought.has(mint)||Object.keys(positions).length+pending>=2||buys>=Number($("maxbuys").value))continue;
+    buys++;bought.add(mint);
+    const name=WALLETS[wallet]+":"+mint.slice(0,4);
+    positions[mint]={size:Number($("amt").value),name,wallet,curve:pda.toString(),entry:c.price,ref:c.price,opened:Date.now(),moved:Date.now()};
+    save();
+    try{log("COPY BUY",name,await trade("buy",mint,Number($("amt").value)))}
+    catch(e){log("Buy problem",name,e.message)}
+  }
+}
+function copyStart(){
+  if(!$("useCopy").checked)return;
+  subs=Object.keys(WALLETS).map(w=>conn.onLogs(new S.PublicKey(w),l=>{
+    if(!l.err&&buying||!l.err&&Object.values(positions).some(p=>p.wallet===w))
+      onWallet(w,l.signature).catch(e=>log("Copy problem",e.message));
+  },"confirmed"));
+  log("Watching",subs.length,"wallets");
+}
+
+function listen(){
+  ws=new WebSocket("wss://pumpportal.fun/api/data");
+  ws.onopen=()=>{ws.send(JSON.stringify({method:"subscribeNewToken"}));log("Watching launches")};
+  ws.onmessage=e=>{
+    const t=JSON.parse(e.data),amount=Number($("amt").value);
+    if(!buying||!$("usePump").checked||!t.mint||!t.bondingCurveKey||!t.vSolInBondingCurve)return;
+    if(!(t.solAmount>=0.1&&t.solAmount<=3)||creators.has(t.traderPublicKey))return;
+    creators.add(t.traderPublicKey);
+    if(Object.keys(positions).length+pending>=2||buys>=Number($("maxbuys").value))return;
+    pending++;
+    snipe(t,amount);
+  };
+  ws.onclose=()=>{if(buying)setTimeout(listen,3000)};
+}
+
+$("start").onclick=()=>{
+  const a=Number($("amt").value);
+  if(buying||!connect())return;
+  if(!(a>0&&a<=0.05))return log("SOL per buy must be above 0 and at most 0.05");
+  buying=true;buys=0;
+  subs.forEach(id=>conn.removeOnLogsListener(id).catch(()=>{}));
+  listen();copyStart();
+};
+$("stop").onclick=()=>{buying=false;ws&&ws.close();log("Buying stopped")};
+$("dump").onclick=()=>{if(conn||connect())Object.keys(positions).forEach(m=>check(m,true))};
+let wArmed=0;
+$("withdraw").onclick=async()=>{
+  try{
+    if(!conn&&!connect())return;
+    const to=new S.PublicKey($("dest").value.trim());
+    const lamports=await conn.getBalance(kp.publicKey)-5000;
+    if(lamports<=0)return log("No SOL to withdraw");
+    if(Date.now()-wArmed>8000){wArmed=Date.now();return log("Tap Withdraw again to send",lamports/1e9,"SOL to",to)}
+    const tx=new S.Transaction().add(S.SystemProgram.transfer({fromPubkey:kp.publicKey,toPubkey:to,lamports}));
+    log("Withdrawal sent",await conn.sendTransaction(tx,[kp]));
+  }catch(e){log("Withdraw problem",e.message)}
+};
+
+(async function loop(){
+  if(!conn&&$("rpc").value)connect();
+  if(conn){
+    for(const m of Object.keys(positions))await check(m);
+    try{$("bal").textContent=(await conn.getBalance(kp.publicKey))/1e9}catch(e){}
+    const mine=$("dest").value.trim();
+    if(mine)try{$("mybal").textContent=(await conn.getBalance(new S.PublicKey(mine)))/1e9+" SOL"}
+      catch(e){$("mybal").textContent="couldn't read it: check the address and RPC"}
+  }
+  $("pos").textContent="Open: "+Object.values(positions).map(p=>p.name+" "+((p.move||0)*100).toFixed(1)+"%").join(", ");
+  setTimeout(loop,2000);
+})();
+</script></body></html>
